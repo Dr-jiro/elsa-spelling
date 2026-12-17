@@ -1260,7 +1260,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
         level(Math.min(1, rms * 12));
         active = rms > 0.005 ? active + 1 : 0;
         if (active >= 3) finish(s, '測到聲音，已停止收音。' + (root.SpellListener.available
-          ? '回到練習按「用嘴巴拼」，再試能否辨識字母。'
+          ? '回到口拼畫面，按「開始收音」試念幾個字母。'
           : '此瀏覽器未提供口拼辨識，可以使用鍵盤聽寫。'));
       }, 60);
     } catch (error) {
