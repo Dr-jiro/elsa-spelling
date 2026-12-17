@@ -204,6 +204,9 @@ button.record {background:#694fc1;color:white}
   #invitation {max-width:6.5em}
 }
 button.listen-pair {background:white;border-color:#c7e0f7;color:#245899;font-weight:600}
+.mic-check {margin:14px 0;padding:14px;background:#f6f8ff;border-radius:18px}
+.mic-check p {margin-bottom:0}
+#micLevel {width:100%;height:16px;display:block;margin-top:10px;accent-color:#3675dc}
 .chunks .reading {background:#ffdf77;color:#17355b;border-radius:.15em;box-shadow:0 0 0 2px #ffdf77}
 
 </style>
@@ -1210,6 +1213,72 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
 ;document.currentScript?.remove();
 </script>
 <script>
+/* A short local input check, independent of the browser's speech service.
+   Only a live volume reading is used. Never record or upload this stream. */
+(function (root) {
+  'use strict';
+  let current = null;
+  const stopTracks = stream => stream?.getTracks().forEach(track => track.stop());
+  function finish(s, message) {
+    if (s !== current) return;
+    current = null;
+    clearTimeout(s.deadline);
+    clearInterval(s.timer);
+    stopTracks(s.stream);
+    if (s.context) s.context.close().catch(() => {});
+    s.result(message);
+  }
+  function cancel() {
+    if (current) finish(current, '測試已停止。');
+  }
+  async function start({status, level, result}) {
+    cancel();
+    const devices = root.navigator.mediaDevices;
+    const Context = root.AudioContext || root.webkitAudioContext;
+    if (!devices?.getUserMedia || !Context || root.isSecureContext === false) {
+      result('此頁無法測試收音，請用 Safari 開啟 HTTPS 版拼字練習。');
+      return;
+    }
+    const s = current = {result};
+    status('請允許使用麥克風。');
+    s.deadline = setTimeout(() => finish(s, '等候權限逾時，請重新測試。'), 30000);
+    try {
+      s.context = new Context();
+      s.context.resume().catch(() => finish(s, '無法啟動音訊，請重新測試。'));
+      const stream = await devices.getUserMedia({audio:true, video:false});
+      if (current !== s) { stopTracks(stream); return; }
+      s.stream = stream;
+      clearTimeout(s.deadline);
+      s.deadline = setTimeout(() => finish(s, '這次沒有測到明顯音量。請靠近麥克風說話，或檢查耳機後再試。'), 5000);
+      const analyser = s.context.createAnalyser();
+      analyser.fftSize = 2048;
+      s.source = s.context.createMediaStreamSource(stream);
+      s.source.connect(analyser);
+      const samples = new Float32Array(analyser.fftSize);
+      status('請說一句話，例如「Hello」。');
+      let active = 0;
+      s.timer = setInterval(() => {
+        if (current !== s) return;
+        analyser.getFloatTimeDomainData(samples);
+        const rms = Math.sqrt(samples.reduce((total,v) => total + v*v, 0) / samples.length);
+        level(Math.min(1, rms * 12));
+        active = rms > 0.005 ? active + 1 : 0;
+        if (active >= 3) finish(s, '測到聲音，已停止收音。' + (root.SpellListener.available
+          ? '回到練習按「用嘴巴拼」，再試能否辨識字母。'
+          : '此瀏覽器未提供口拼辨識，可以使用鍵盤聽寫。'));
+      }, 60);
+    } catch (error) {
+      const denied = ['NotAllowedError','SecurityError'].includes(error.name);
+      finish(s, denied ? '沒有麥克風權限。請在瀏覽器的網站設定允許麥克風後再試。'
+        : '無法連上麥克風。請檢查音訊裝置，或關閉其他正在收音的 App。');
+    }
+  }
+  root.SpellLevel = {start, cancel, get active() { return !!current; }};
+})(window);
+
+;document.currentScript?.remove();
+</script>
+<script>
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -1282,6 +1351,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     $('play').innerHTML = value ? icon('pause') + '停止' : icon('speaker') + '聽單字';
   }
   function silence() {
+    window.SpellLevel.cancel();
     ++sequence;
     $('work').querySelector('.reading')?.classList.remove('reading');
     clearTimeout(wait);
@@ -1551,6 +1621,9 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
   $('settings').onclick = () => {
     dialog('家長設定',
       '<p>學校字表共 ' + all.length + ' 個不同的字。預設先從 Spelling 的 ' + first.length + ' 字開始。</p>' +
+      '<section class="mic-check"><button id="micTest" class="mouth">' + icon('mic') + '測試麥克風</button>' +
+      '<progress id="micLevel" value="0" max="1" aria-label="即時音量" hidden></progress>' +
+      '<p id="micResult" role="status">點按後請說一句話。只在這台裝置測音量，最多 5 秒，不錄音、不上傳。</p></section>' +
       '<label for="speed">朗讀速度</label><select id="speed">' +
       '<option value=".78">慢慢念</option><option value=".92">自然偏慢</option><option value="1">一般速度</option></select>' +
       '<label for="count">每次念幾遍</label><select id="count"><option value="2">兩遍，中間停 1.5 秒</option><option value="1">一遍</option></select>' +
@@ -1559,6 +1632,23 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
       '<h3>出題方式</h3><p>陪練先補一格，再穿插整字回想。同一字至少隔五個不同的字，每輪最多出現兩次。只有五個字的組別不插題。整字聽拼與紙筆聽寫都會先出完一輪再重排。</p>' +
       '<p>口拼只在主動開啟時收音。瀏覽器可能將聲音送到辨識服務。這個工具不留存錄音、逐字稿或作答內容，不計分。</p>' +
       '<div class="actions">' + button('done','完成','primary','check') + '</div>');
+    const test = $('micTest'), meter = $('micLevel'), result = $('micResult');
+    test.onclick = () => {
+      if (window.SpellLevel.active) return window.SpellLevel.cancel();
+      silence();
+      test.textContent = '停止測試';
+      meter.value = 0;
+      meter.hidden = false;
+      window.SpellLevel.start({
+        status(message) { result.textContent = message; },
+        level(value) { meter.value = value; },
+        result(message) {
+          meter.hidden = true;
+          test.innerHTML = icon('mic') + '測試麥克風';
+          result.textContent = message;
+        }
+      });
+    };
     $('speed').selectedIndex = [0.78,0.92,1].indexOf(prefs.speed);
     $('count').value = prefs.twice ? '2' : '1';
     $('speed').onchange = () => { silence(); prefs.speed = Number($('speed').value); save(); };
