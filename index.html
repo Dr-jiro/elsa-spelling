@@ -49,6 +49,10 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.7rem,2.7vw,2.15rem);font-weight:800;lin
 .long b {padding:3px 4px 6px}
 .meaning {font-size:18px;color:var(--sub);font-weight:600}
 #answer p {font-size:16px;font-weight:600}
+.difference{overflow-wrap:anywhere}
+.difference .letters{font-size:1.16rem;letter-spacing:.045em}
+.correction button{font-size:1.06rem;min-height:52px;padding:9px 22px}
+#answer .correction+p{margin-top:15px}
 .tiles {flex-wrap:wrap;gap:12px}
 .tiles button,.letters {font-weight:600;font-family:"Avenir Next","Trebuchet MS",Arial,sans-serif}
 .tiles button {min-width:60px;height:62px;font-size:34px;padding:0 8px 4px;background:#fff;border:1.5px solid #cedff5;box-shadow:0 4px 0 #c1d4ee;color:#285caa}
@@ -243,8 +247,8 @@ details[open]{width:100%;font-size:.94rem}
   <div class="notes">
   <p id="privacy">收音時瀏覽器可能將語音送至辨識服務。</p>
   <details><summary>練習小提示</summary>
-    <p>先按「聽單字」，再按「開始收音」。看到「現在可以說了」再慢慢念出英文字母。說完按「我說好了」。如果停頓時收音結束了，按「接著念」就好。</p>
-    <p>多念一個字母可以按「刪一個」。按「重來」會清空這題的字母。看到兩種拼法時，例如 pen 和 penn，先點自己想寫的，再按「確認拼法」。</p>
+    <p>先按「聽單字」，再按「開始收音」。看到「現在可以說了」再慢慢念出英文字母。按「我說好了」就會直接看到拼法。如果中途收音停了，可以按「接著念」。</p>
+    <p>多念一個字母，按「刪一個」就能把 penn 改回 pen。想換最後一個字母，先刪掉，再按「接著念」補上。「重來」會清空這題的字母，留在同一題。</p>
     <p>卡住時可以按「補字母」，或用「看提示」聽完整拼法，再把字遮住試一次。按「選練習」也能改為整輪補字母、點字母或紙筆聽寫。</p>
     <p>「字母鍵」可以直接點字母，也可以用 iPad 英文鍵盤的聽寫。網頁不保存錄音或逐字稿。按右上角設定可以單獨測試麥克風音量。</p>
   </details>
@@ -882,7 +886,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     a = a.toLowerCase(); b = b.toLowerCase();
     if (!a || a === b) return '';
     if (/^p[aei]n$/.test(a) && /^p[aei]n$/.test(b)) return '開頭和結尾都是 p、n。聽聽中間的母音。';
-    if (a === b + b.slice(-1)) return '最後這個字母多了一次。要是剛剛多念了一次，可以改一下。';
+    if (a === b + b.slice(-1)) return '最後多了一個 ' + a.slice(-1) + '。';
     let i = 0, j = 0;
     while (i < a.length && a[i] === b[i]) i++;
     while (j < Math.min(a.length, b.length) - i && a.at(-1-j) === b.at(-1-j)) j++;
@@ -1341,6 +1345,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     if (kind === 'guide' && /^p[aei]n$/.test(item.word)) puzzle.options = ['a','e','i'];
     allKeys = false;
     keyboard = !supported;
+    revising = false;
     choices = [];
     input = '';
     showing = false;
@@ -1457,7 +1462,8 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     $('voiceIcon').toggleAttribute('hidden',!oral);
     $('desk').classList.toggle('oral',oral);
     updateCaption();
-    $('guide').textContent = showing ? '聽聽拼法，再遮起來試試看。' :
+    $('guide').textContent = correctingVoice() ? '可以刪一個，也可以重來。' :
+      showing ? '聽聽拼法，再遮起來試試看。' :
       kind === 'voice' ? '先聽單字，再念出每個字母。' :
       kind === 'guide' ? '找找看，哪個字母不見了？' :
       kind === 'paper' ? '先聽單字，再寫在紙上。' : '聽完單字，依序點字母。';
@@ -1488,8 +1494,12 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
       (guide ? button('whole','拼整個字','soft','pen') : '') +
       (!paper ? button('peek','看提示','link','bulb') : '') + button('skip','先跳過 ' + icon('next'),'next');
   }
+  function correctingVoice() {
+    return kind === 'voice' && showing && input && input !== reveal.toLowerCase();
+  }
   function showComparison() {
     const different = input && input !== reveal.toLowerCase();
+    const editable = correctingVoice();
     const alt = ['color','gray'].includes(item.word);
     $('prompt').textContent = different ? '比一比，哪裡不一樣？' : '一起念一次';
     $('work').innerHTML = chunks() + '<p class="meaning">' + item.zh + '</p>';
@@ -1498,8 +1508,13 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     let practice = '';
     if (different) {
       const a = mine ? button('mine',mine.word + ' ' + mine.zh,'soft letters','speaker') :
-        '<span>剛才排的字母　<b class="letters">' + input + '</b></span>';
-      practice = '<div class="actions">' + a + button('target',reveal + ' ' + item.zh,'soft letters','speaker') + '</div>' +
+        '<span>這次的字母　<b lang="en" class="letters">' + input + '</b></span>';
+      const canAppend = editable && supported && reveal.toLowerCase().startsWith(input);
+      const correction = editable ? '<div class="actions correction">' +
+        button('erase','刪一個','primary','delete') +
+        (canAppend ? button('append','接著念','record','mic') : '') + '</div>' : '';
+      practice = '<div class="actions difference">' + a + button('target',reveal + ' ' + item.zh,'soft letters','speaker') + '</div>' +
+        correction +
         '<p>' + C.contrast(input,reveal) + '</p>';
     } else {
       practice = '<p lang="en" class="english">' + window.SPELL_SENTENCES[reveal] + '</p>';
@@ -1512,12 +1527,15 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     }
     $('answer').innerHTML = practice + '<p id="tip">' + note + '</p>';
     $('controls').innerHTML = button('letters','聽拼法','soft','speaker') +
-      (kind === 'paper' ? button('retry','蓋住再寫','','repeat') : button('retry','遮起來拼','','repeat')) +
+      (editable ? button('restart','重來','','back') :
+        button('retry',kind === 'paper' ? '蓋住再寫' : '遮起來拼','','repeat')) +
       button('mark',focus ? '已收藏' : '想再練',focus?'selected':'','star') +
       button('next','下一個字 ' + icon('next'),'primary next');
   }
   function compare(value) {
     silence();
+    revising = false;
+    choices = [];
     input = value.toLowerCase();
     reveal = C.expected(item.word, input);
     showing = true;
@@ -1557,17 +1575,26 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
         silence();
         kind = act === 'mouth' ? 'voice' : 'guide';
         reset(); break;
-      case 'begin': case 'append': startListening(); break;
+      case 'begin': case 'append':
+        if (correctingVoice()) resumeDraft(input);
+        startListening(); break;
       case 'stop':
+        if (!recording || finishing) break;
+        finishing = true;
         action('stop').disabled = true;
         $('live').textContent = '正在整理字母…';
         ear.stop(); break;
       case 'erase':
         silence();
-        if (kind === 'voice') editDraft(input.slice(0,-1));
+        if (kind === 'voice') eraseLetter();
         else { input = input.slice(0,-1); showExercise(); }
         break;
-      case 'restart': silence(); editDraft(''); break;
+      case 'restart':
+        silence();
+        revising = false;
+        if (showing) reset();
+        else editDraft('');
+        break;
       case 'keyboard':
         silence();
         keyboard = !keyboard;
@@ -1577,7 +1604,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
         if (input) play([...input].map(c => voice?.letters[c]), 220);
         break;
       case 'submit':
-        if (input && !recording && !choices.length) compare(input);
+        if (input && !recording) compare(input);
         break;
       case 'abc': allKeys = !allKeys; showExercise(); break;
       case 'compare': if (input) compare(input); break;
@@ -1605,6 +1632,10 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     }
   });
   document.addEventListener('keydown', event => {
+    if (correctingVoice() && event.key === 'Backspace' && !$('sheet').open &&
+        !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault(); action('erase').click(); return;
+    }
     if (event.target.tagName === 'INPUT' || $('sheet').open || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.repeat ||
         showing || kind === 'paper') return;
     if (/^[a-z]$/i.test(event.key)) {
@@ -1613,7 +1644,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     } else if (event.key === 'Backspace' && input) {
       event.preventDefault(); action('erase').click();
     } else if (event.key === 'Enter' && input && event.target.tagName !== 'BUTTON' &&
-               (kind !== 'voice' || (!recording && !choices.length))) {
+               (kind !== 'voice' || !recording)) {
       event.preventDefault(); compare(input);
     }
   });
@@ -1712,18 +1743,18 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     panel.querySelector('[data-act=done]').onclick = () => { silence(); close(); };
   };
 
-  // The draft deliberately has no access to the expected spelling. Recognition
-  // snapshots replace one another, and only explicit confirmation compares.
+  // A tap on "我說好了" is the single confirmation. A browser can also end a
+  // session on its own during a pause. In that case keep the editable draft.
   const supported = ear.available && window.isSecureContext !== false;
   const action = name => $('desk').querySelector('[data-act="' + name + '"]');
-  let recording = false, choices = [], keyboard = false;
+  let recording = false, finishing = false, revising = false, choices = [], keyboard = false;
   function showVoice() {
     $('prompt').textContent = '用嘴巴拼';
     $('answer').innerHTML =
       '<div id="live" role="status"></div><div id="options" class="actions"></div>' +
       '<div class="twins">' +
       button('begin','開始收音','record','mic') + button('append','接著念','record','mic') +
-      button('stop','我說好了','stop','stop') + button('submit','確認拼法','aqua','check') + '</div>' +
+      button('submit','我說好了','aqua finish','check') + '</div>' +
       '<div class="edits">' + button('erase','刪一個','','delete') + button('restart','重來','','back') +
       button('replay','聽字母','','speaker') + '</div>' +
       '<div id="draft" hidden><input id="spokenText" type="text" inputmode="text" lang="en" aria-label="我的拼法" ' +
@@ -1755,15 +1786,38 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     choices = [];
     updateDraft();
   }
+  function resumeDraft(value) {
+    silence();
+    showing = false;
+    revising = !!value;
+    reveal = item.word;
+    input = value;
+    choices = [];
+    render();
+  }
+  function eraseLetter() {
+    const shorter = input.slice(0,-1);
+    // Only an already-compared attempt may be resolved by a deletion.
+    // Ordinary drafting (including a cancelled session) never reveals a word.
+    if (correctingVoice() || revising) {
+      if (shorter === C.expected(item.word,shorter).toLowerCase()) return compare(shorter);
+      if (showing) return resumeDraft(shorter);
+      if (!shorter) revising = false;
+    }
+    editDraft(shorter);
+  }
   function updateDraft(message = '', keepField = false) {
     const pending = !!choices.length;
     $('work').classList.toggle('live',recording);
     $('work').innerHTML = input ? slots() : '<p class="empty">妳念的字母會出現在這裡</p>';
-    action('stop').hidden = !recording;
+    const done = $('answer').querySelector('.finish');
+    done.dataset.act = recording ? 'stop' : 'submit';
+    done.hidden = !recording && !input;
+    done.disabled = finishing || done.hidden;
+    done.parentElement.hidden = !supported && !input;
     action('begin').hidden = recording || !supported || !!input;
     action('append').hidden = recording || !supported || !input;
-    action('append').disabled = pending || input.length >= 16;
-    action('submit').disabled = recording || !input || pending;
+    action('append').disabled = input.length >= 16;
     action('erase').disabled = !input;
     action('restart').disabled = !(recording || input || message || (keepField && $('spokenText').value));
     action('replay').disabled = recording || !input;
@@ -1782,8 +1836,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
         btn.onclick = () => { silence(); editDraft(candidate); };
         options.appendChild(btn);
       }
-      message = choices.includes(input.slice(0,-1)) && input.endsWith(input.slice(-1).repeat(2)) ?
-        '最後想寫幾個 ' + input.slice(-1) + '？點一下妳想寫的拼法。' : '點一下妳想寫的拼法。';
+      if (!message) message = '可以換個拼法，或按「我說好了」看結果。';
     }
     $('live').textContent = message || (input ? '看看字母，想改可以刪一個。' :
       !supported ? '這裡無法直接收音。可以用英文鍵盤聽寫，或點字母。' :
@@ -1792,27 +1845,36 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
   function cancelListening() {
     if (!recording) return;
     ear.cancel();
-    recording = false;
+    recording = finishing = false;
     updateDraft('收音已停止。');
   }
   function startListening() {
-    if (!supported || recording || choices.length || document.hidden) return;
+    if (!supported || recording || document.hidden) return;
     silence();
     const prefix = input;
+    choices = [];
     keyboard = false;
+    finishing = false;
     recording = true;
-    action('stop').disabled = false;
     updateDraft('正在啟動，請稍等…');
     ear.start({
       onReady() { $('live').textContent = '現在可以說了。說完按「我說好了」。'; },
       onText(text) {
         suggest([text],prefix);
-        updateDraft(input ? '還在聽，說完按「我說好了」。' : '一個一個念出字母。');
+        updateDraft(finishing ? '正在整理字母…' :
+          input ? '還在聽，說完按「我說好了」。' : '一個一個念出字母。');
       },
       onEnd({texts,error}) {
-        recording = false;
+        const check = finishing && !error && !document.hidden;
+        recording = finishing = false;
         suggest(texts,prefix);
-        updateDraft(error || (input === prefix ? '還不確定是哪個字母，可以再念一次。' : ''));
+        if (check && input !== prefix) {
+          $('work').classList.remove('live');
+          compare(input);
+          return;
+        }
+        updateDraft(error || (input === prefix ? '還不確定是哪個字母，可以再念一次。' :
+          '還沒念完可以接著念，念完就按「我說好了」。'));
       }
     });
   }
