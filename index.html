@@ -97,6 +97,12 @@ button.soft,.close{color:#184d9c;background:#f5faff}
 @media (hover:hover){button:enabled:hover{filter:brightness(.96);border-color:#9dbdeb}}
 .snow{pointer-events:none}
 .ribbon{height:4px;margin-top:14px;border-radius:9px;background:linear-gradient(90deg,#1fc5dc,#698cff,#cb96f5,#f5bee7)}
+#stopAudio{flex-direction:column;gap:4px;width:68px;min-height:82px;padding:6px;color:#4934a5;background:#efecff;border-color:#c4baf1}
+#stopAudio svg{width:24px;height:24px;fill:currentColor}
+@media(max-width:480px){
+  #stopAudio{width:48px;min-height:60px;padding:0;font-size:.86rem}
+  #stopAudio svg{width:20px;height:20px}
+}
 .instruction{margin-bottom:10px}
 .instruction h1{display:flex;gap:7px;align-items:center;font-size:1.08rem;color:#4934a5;background:#e9e2ff;border-radius:24px;padding:9px 14px}
 #praise {
@@ -266,7 +272,8 @@ details[open]{width:100%;font-size:.94rem}
   <div class="ribbon"></div>
   <div class="task">
     <div class="speakrow">
-      <button class="listen" id="play"></button>
+      <button class="listen" id="play"><svg aria-hidden="true"><use href="#speaker"/></svg>聽單字</button>
+      <button id="stopAudio" aria-label="停止朗讀" title="停止朗讀" disabled><svg aria-hidden="true"><use href="#stop"/></svg><span>停止</span></button>
       <div class="sidekeys">
         <button id="slow">慢慢念</button>
         <button id="sample">聽例句</button>
@@ -295,7 +302,8 @@ details[open]{width:100%;font-size:.94rem}
     <p>先按「聽單字」，再按「開始收音」。看到「現在可以說了」再慢慢念出英文字母。按「我說好了」就會直接看到拼法。如果中途收音停了，可以按「接著念」。</p>
     <p>多念一個字母，按「刪一個」就能把 penn 改回 pen。想換最後一個字母，先刪掉，再按「接著念」補上。「重來」會清空這題的字母，留在同一題。</p>
     <p>拼完會聽到一句英文鼓勵，按旁邊的小喇叭可以再聽。拼法不同時，會再念一次單字。把字母改對了，也有一句鼓勵送給妳。</p>
-    <p>卡住時可以按「補字母」，或用「看提示」聽完整拼法，再把字遮住試一次。按「選練習」也能改為整輪補字母、點字母或紙筆聽寫。</p>
+    <p>按「補字母」或「用嘴巴拼」會再念同一題。隨時按「聽單字」都能重聽，想停下來就按旁邊的方塊。</p>
+    <p>按「看提示」聽完整拼法，再把字遮住試一次。按「選練習」也能改為整輪補字母、點字母或紙筆聽寫。</p>
     <p>「字母鍵」可以直接點字母，也可以用 iPad 英文鍵盤的聽寫。網頁不保存錄音或逐字稿。按右上角設定可以單獨測試麥克風音量。</p>
   </details>
   </div>
@@ -1395,6 +1403,169 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
 ;document.currentScript?.remove();
 </script>
 <script>
+/* Play the bundled AAC only. A new request cancels the entire previous list,
+   including its pending resume, decoder, output, and pause between words. */
+(function (root) {
+  'use strict';
+  function create({onState, onError}) {
+    const cache = new Map();
+    let context, current, retryMedia = false, outputReadyAt = 0;
+
+    function releaseContext() {
+      const old = context;
+      context = null;
+      if (old && old.state !== 'closed') old.close().catch(() => {});
+    }
+
+    // Run synchronously up to resume() so a tap can unlock audio even when
+    // speech recognition delivers its final transcript asynchronously.
+    async function unlock() {
+      if (!context || context.state === 'closed') {
+        context = new (root.AudioContext || root.webkitAudioContext)();
+      }
+      const ctx = context;
+      if (ctx.state !== 'running') await ctx.resume();
+      if (ctx.state !== 'running') throw Error('Audio interrupted');
+      return ctx;
+    }
+
+    function stop() {
+      const previous = current;
+      if (!previous) return;
+      current = null;
+      clearTimeout(previous.timer);
+      previous.detach?.();
+      onState(false);
+    }
+
+    function play(clips, gap, speed, spell) {
+      stop();
+      if (root.document.hidden) return;
+      const session = current = {};
+      const live = () => current === session && !root.document.hidden;
+      const later = (fn, ms) => {
+        clearTimeout(session.timer);
+        session.timer = setTimeout(() => { if (live()) fn(); }, ms);
+      };
+      onState(true);
+
+      function next(index) {
+        if (!live()) return;
+        const uri = clips[index];
+        const letter = spell && index > 0 && index < clips.length - 1 ? index - 1 : undefined;
+        // An attempt may be replaced within the same list by the backup
+        // player. Its late decoder or ended event must not advance the list.
+        let done = false;
+        const active = () => !done && live();
+        function finish(failed) {
+          if (!active()) return;
+          done = true;
+          clearTimeout(session.timer);
+          session.detach?.();
+          session.detach = null;
+          if (failed || index === clips.length - 1) {
+            stop();
+            if (failed) onError();
+          } else {
+            onState(true);
+            later(() => next(index + 1), gap);
+          }
+        }
+        if (!uri) return finish(true);
+
+        // If Web Audio fails or its clock stalls, retry just this clip via
+        // the browser's media player. Reuse that element for the rest of the list.
+        function media(direct = false) {
+          if (!active()) return;
+          try {
+            const audio = session.media ||= new root.Audio();
+            session.detach = () => {
+              audio.onended = audio.onerror = audio.onplaying = null;
+              audio.pause();
+            };
+            audio.src = uri;
+            audio.playbackRate = speed;
+            audio.onerror = () => finish(true);
+            audio.onended = () => finish(false);
+            audio.onplaying = () => {
+              if (!active()) return;
+              onState(true, letter);
+              const seconds = Number.isFinite(audio.duration) ? audio.duration / speed : 6;
+              later(() => finish(true), seconds * 1000 + 1800);
+            };
+            later(() => finish(true), 2500);
+            audio.play().catch(error => {
+              if (!active()) return;
+              // A delayed fallback may have lost the original tap. Give the
+              // next tap one direct attempt, before any asynchronous work.
+              retryMedia = !direct && error?.name === 'NotAllowedError';
+              finish(true);
+            });
+          } catch { finish(true); }
+        }
+        if (retryMedia) {
+          retryMedia = false;
+          return media(true);
+        }
+        if (session.media) return media();
+        const usingContext = () => active() && !session.media;
+        function fallback() {
+          if (!usingContext()) return;
+          session.detach?.();
+          session.detach = null;
+          releaseContext();
+          media();
+        }
+        async function start() {
+          later(fallback, 1800);
+          const ctx = await unlock();
+          if (!usingContext()) return;
+          if (!cache.has(uri)) {
+            const bytes = Uint8Array.from(atob(uri.split(',')[1]), c => c.charCodeAt(0));
+            const buffer = await ctx.decodeAudioData(bytes.buffer);
+            if (!usingContext()) return;
+            if (cache.size >= 32) cache.delete(cache.keys().next().value);
+            cache.set(uri, buffer);
+          }
+          if (ctx.state !== 'running') return fallback();
+          const node = ctx.createBufferSource();
+          session.detach = () => {
+            node.onended = null;
+            try { node.stop(); } catch {}
+            node.disconnect();
+          };
+          node.buffer = cache.get(uri);
+          node.playbackRate.value = speed;
+          node.connect(ctx.destination);
+          node.onended = () => { if (usingContext()) finish(false); };
+          // Leave time to switch back from the microphone to the speaker.
+          let clock = ctx.currentTime;
+          const startAt = clock + Math.max(0, outputReadyAt - performance.now()) / 1000;
+          const endAt = startAt + node.buffer.duration / speed;
+          node.start(startAt);
+          onState(true, letter);
+          function checkClock() {
+            if (!usingContext()) return;
+            if (ctx.state !== 'running' || ctx.currentTime <= clock) return fallback();
+            clock = ctx.currentTime;
+            if (clock > endAt + .3) return finish(false); // Lost ended event.
+            later(checkClock, 500);
+          }
+          later(checkClock, 500);
+        }
+        start().catch(fallback);
+      }
+      next(0);
+    }
+
+    return {play, stop, unlock, releaseContext, inputEnded() { outputReadyAt = performance.now() + 180; }};
+  }
+  root.SpellPlayer = {create};
+})(window);
+
+;document.currentScript?.remove();
+</script>
+<script>
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -1473,79 +1644,26 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     render();
   }
 
-  // Audio is only started in response to an explicit action. The generation
-  // check also invalidates pending context starts, AAC decoding and pauses.
-  let context, source, sequence = 0, wait, playing = false;
-  const cache = new Map();
-  function audioState(value) {
-    playing = value;
-    $('play').innerHTML = value ? icon('stop') + '停止' : icon('speaker') + '聽單字';
-  }
+  const player = window.SpellPlayer.create({
+    onState(active, letter) {
+      $('stopAudio').disabled = !active;
+      $('work').querySelector('.reading')?.classList.remove('reading');
+      if (letter !== undefined) $('work').querySelectorAll('.chunks span')[letter]?.classList.add('reading');
+    },
+    onError() {
+      $('warning').textContent = '聲音暫時沒播出來，請再按一次「聽單字」。';
+      $('warning').hidden = false;
+    }
+  });
   function silence() {
+    player.stop();
     cancelListening();
     window.SpellLevel.cancel();
-    ++sequence;
-    $('work').querySelector('.reading')?.classList.remove('reading');
-    clearTimeout(wait);
-    if (source) {
-      source.onended = null;
-      try { source.stop(); } catch {}
-      source.disconnect();
-      source = null;
-    }
-    audioState(false);
-  }
-  function audioError() {
-    silence();
-    $('warning').textContent = '音檔無法播放。請確認使用完整的練習檔，或先由家長念題。';
-    $('warning').hidden = false;
-  }
-  async function enableAudio() {
-    context ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (context.state !== 'running') await context.resume();
-  }
-  async function play(clips, gap = 150, speed = prefs.speed, spell = false) {
-    silence();
-    if (document.hidden) return;
-    const id = sequence;
     $('warning').hidden = true;
-    audioState(true);
-    try {
-      await enableAudio();
-      if (id !== sequence) return;
-      const next = async index => {
-        if (id !== sequence || document.hidden) return;
-        const uri = clips[index];
-        try {
-          if (!uri) throw Error('missing audio');
-          if (!cache.has(uri)) {
-            const bytes = Uint8Array.from(atob(uri.split(',')[1]), c => c.charCodeAt(0));
-            const buffer = await context.decodeAudioData(bytes.buffer);
-            if (id !== sequence || document.hidden) return;
-            if (cache.size >= 32) cache.delete(cache.keys().next().value);
-            cache.set(uri, buffer);
-          }
-          const node = context.createBufferSource();
-          node.buffer = cache.get(uri);
-          node.playbackRate.value = speed;
-          node.connect(context.destination);
-          if (spell && index > 0 && index < clips.length - 1) {
-            $('work').querySelectorAll('.chunks span')[index - 1]?.classList.add('reading');
-          }
-          node.onended = () => {
-            if (id !== sequence) return;
-            $('work').querySelector('.reading')?.classList.remove('reading');
-            node.disconnect();
-            source = null;
-            if (index + 1 === clips.length) audioState(false);
-            else wait = setTimeout(() => next(index+1), gap);
-          };
-          source = node;
-          node.start();
-        } catch { if (id === sequence) audioError(); }
-      };
-      await next(0);
-    } catch { if (id === sequence) audioError(); }
+  }
+  function play(clips, gap = 150, speed = prefs.speed, spell = false) {
+    silence();
+    player.play(clips, gap, speed, spell);
   }
   function say(word, twice = false) {
     const clip = voice?.words[word];
@@ -1721,7 +1839,8 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
     say(item.word, prefs.twice);
   }
   $('slow').onclick = () => play([voice?.words[reveal]],0,0.72);
-  $('play').onclick = () => playing ? silence() : say(reveal,prefs.twice);
+  $('play').onclick = () => say(reveal,prefs.twice);
+  $('stopAudio').onclick = silence;
   $('sample').onclick = () => play([voice?.sentences[reveal]]);
   document.querySelector('.board').addEventListener('click', event => {
     const act = event.target.closest('[data-act]')?.dataset.act;
@@ -1731,7 +1850,9 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
       case 'mouth': case 'fill':
         silence();
         kind = act === 'mouth' ? 'voice' : 'guide';
-        reset(); break;
+        reset();
+        say(item.word, prefs.twice);
+        break;
       case 'begin': case 'append':
         if (correctingVoice()) resumeDraft(input);
         startListening(); break;
@@ -1739,7 +1860,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
         if (!recording || finishing) break;
         // On touch devices the recognizer can return its final text after
         // the user gesture ends. Unlock audio now, without playing anything.
-        enableAudio().catch(() => {}); // play() reports audio errors if needed.
+        player.unlock().catch(() => {}); // play() retries when the final text arrives.
         finishing = true;
         action('stop').disabled = true;
         $('live').textContent = '正在整理字母…';
@@ -1885,6 +2006,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
         status(message) { result.textContent = message; },
         level(value) { meter.value = value; },
         result(message) {
+          player.inputEnded();
           meter.hidden = true;
           test.innerHTML = icon('mic') + '測試麥克風';
           result.textContent = message;
@@ -2009,6 +2131,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
   function cancelListening() {
     if (!recording) return;
     ear.cancel();
+    player.inputEnded();
     recording = finishing = false;
     updateDraft('收音已停止。');
   }
@@ -2029,6 +2152,7 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
           input ? '還在聽，說完按「我說好了」。' : '一個一個念出字母。');
       },
       onEnd({texts,error}) {
+        player.inputEnded();
         const check = finishing && !error && !document.hidden;
         recording = finishing = false;
         suggest(texts,prefix);
@@ -2047,12 +2171,12 @@ window.SPELL_VOICE = {"voice":"af_heart","words":{"pen":"data:audio/mp4;base64,A
   });
   function pause() {
     silence();
+    player.releaseContext();
     if (sheet.open) close();
     ear.cancel();
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
   window.addEventListener('pagehide', pause);
-  audioState(false);
   openDeck();
 })();
 
